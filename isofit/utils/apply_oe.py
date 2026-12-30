@@ -6,7 +6,6 @@
 import logging
 import os
 import subprocess
-from datetime import datetime
 from os.path import exists, join
 from pathlib import Path
 from shutil import copyfile
@@ -18,7 +17,7 @@ from spectral.io import envi
 
 import isofit.utils.template_construction as tmpl
 from isofit.atmosphere.atmosphere import modtran_water_upperbound_polynomials
-from isofit.core import isofit, units
+from isofit.core import isofit
 from isofit.core.common import envi_header
 from isofit.debug.resource_tracker import FileResources
 from isofit.utils import analytical_line as ALAlg
@@ -32,6 +31,7 @@ from isofit.utils import (
 )
 from isofit.utils.adjacency import background_reflectance
 from isofit.utils.skyview import skyview
+from isofit.utils.snow_albedo import snow_albedo_model
 
 EPS = 1e-6
 CHUNKSIZE = 256
@@ -116,6 +116,8 @@ def apply_oe(
     pixel_heuristic_priors=[],
     datestr=None,
     libradtran_band_model=None,
+    veg_fraction_file=None,
+    albedo_lut=None,
 ):
     """
     Applies OE over a flightline using an atmospheric radiative transfer engine. This executes
@@ -276,6 +278,13 @@ def apply_oe(
         for all other sensors.
     libradtran_band_model: str, default=None
         Provide a band model override to the libradtran atmospheric radiative transfer model.
+    veg_fraction_file: str, default=None
+        Canopy fraction dataset for snow albedo and canopy-adjusted fractional snow covered area post-processing.
+        Canopy fraction data must match spatial dimensions of input data exactly.
+        If provided, compute _snow and _snow_uncert image files. Requires albedo_lut to be not None.
+    albedo_lut: str, default=None
+        Snow albedo LUT for snow albedo and canopy-adjusted fractional snow covered area post-processing.
+        If provided, compute _snow and _snow_uncert image files. Requires veg_fraction_file to be not None.
 
     References
     ----------
@@ -1017,6 +1026,22 @@ def apply_oe(
             if os.path.exists(f):
                 os.remove(f)
 
+    # Optional modeling of snow albedo and canopy-adjusted fractional snow covered area
+    # Requires surface_category == lut_surface
+    # Requires an external snow albedo LUT and a canopy fraction dataset
+    if surface_category == "lut_surface" and albedo_lut and veg_fraction_file:
+        logging.info("Snow albedo and fSCA modeling")
+        snow_albedo_model(
+            input_loc=input_loc,
+            input_obs=input_obs,
+            paths=paths,
+            veg_fraction_file=veg_fraction_file,
+            albedo_lut=albedo_lut,
+            dayofyear=dayofyear,
+            n_cores=n_cores,
+            nodata_value=-9999,
+        )
+
     logging.info("Done.")
     ray.shutdown()
 
@@ -1086,6 +1111,8 @@ def apply_oe(
     is_flag=True,
 )
 @click.option("--libradtran_band_model", default=None)
+@click.option("--veg_fraction_file", type=str, default=None)
+@click.option("--albedo_lut", type=str, default=None)
 @click.option("--profile")
 def cli(debug_args, profile, **kwargs):
     if debug_args:
